@@ -1,0 +1,27 @@
+# ── Python ──
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ── 虚拟环境 ──
+.venv/
+venv/
+env/
+
+# ── IDE ──
+.idea/
+*.iml
+.vscode/
+
+# ── 向量库（可由 data/ + 代码重建，且体积大）──
+data/chroma_db_mini/
+data/chroma_db/
+data/chroma_db_rag/
+
+# ── 本地产物 ──
+*.log
+*.log.*
+run.log
+.env
+.tmp/
