@@ -20,6 +20,19 @@ from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import OpenAIEmbeddings, ChatOpenAI
 from langchain_chroma import Chroma
+from hybrid_search import build_bm25, bm25_search, rrf   # ← 同目录 hybrid_search.py 里的三个函数
+
+_bm25_cache = None                                       # ← 全局缓存：索引只建一次，别每个问题都重建
+
+def _get_bm25():                                         # ← 拿（必要时建）BM25 索引
+    global _bm25_cache                                   # ← 要改模块级变量必须声明 global
+    if _bm25_cache is None:                              # ← 第一次调用时为 None
+        chunks = split_docs(load_docs())                 # ← 和建库同一套切法，块才对得上
+        chunks = [c for c in chunks
+                  if c.metadata.get("biz_line") == "融资租赁"
+                  and c.metadata.get("status") == "现行"]  # ← 和向量路同样的 WHERE：不筛会捞出旧版/汽车金融
+        _bm25_cache = build_bm25(chunks)                 # ← 建索引（42 块，毫秒级）
+    return _bm25_cache                                   # ← 返回 (42 块, 索引)
 
 API_KEY = os.environ.get("ALIYUN_KEY")            # ← 环境变量读 key
 RERANK_URL = "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
@@ -192,9 +205,9 @@ def rerank(question, docs, top_n=3):
 
 def answer(vs, question):
     t0 = time.perf_counter()
-    candidates = vs.max_marginal_relevance_search(
-        question, k=20, fetch_k=40, lambda_mult=0.5, filter=WHERE,
-    )
+    vec = vs.similarity_search(question, k=20, filter=WHERE)   # ← 向量路（MMR 已验证无增益，见 README v6，换回普通检索）
+    bm  = bm25_search(_get_bm25(), question, k=20)             # ← 关键词路
+    candidates = rrf([vec, bm])[:20]                           # ← 两路按名次融合，取前 20 交给 rerank
     results = rerank(question, candidates, top_n=4)  # 3 太紧、5 太松，取 4
     print(f"[4] 粗召回 {len(candidates)} → rerank 后 {len(results)} 条")
     t1 = time.perf_counter()
