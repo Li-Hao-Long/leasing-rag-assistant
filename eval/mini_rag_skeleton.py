@@ -189,6 +189,22 @@ prompt = ChatPromptTemplate.from_messages([
     ("human", "【材料】\n{context}\n\n【问题】\n{question}"),
 ])
 
+prompt2 = ChatPromptTemplate.from_messages([
+    ("system",
+     "你是检索查询改写器。把用户的口语问题改写成适合在业务制度文档里检索的「书面查询词」。\n"
+     "1) 保留原问题里所有数字、期限、比例、业务名词；不要改、不要算\n"
+     "2) 去掉寒暄、人称、情绪词\n"
+     "3) 把口语换成文档里可能出现的书面词\n"
+     "4) 不许添加问题里没有的信息；不许回答这个问题\n"
+     "5) 只输出改写后的一行查询词，不要解释"),
+    ("human", "{question}"),
+])
+
+def rewrite_query(question):                             # ← 调一次模型，口语 → 检索用词
+    resp = llm.invoke(prompt2.invoke({"question": question}))   # ← 和 answer() 里 llm.invoke 一种写法
+    print(f"[改写] {question}  →  {resp.content.strip()}")
+    return resp.content.strip()                          # ← 去掉换行空格，拿到一行查询词
+
 def rerank(question, docs, top_n=3):
     resp = requests.post(
         RERANK_URL,
@@ -205,10 +221,12 @@ def rerank(question, docs, top_n=3):
 
 def answer(vs, question):
     t0 = time.perf_counter()
-    vec = vs.similarity_search(question, k=20, filter=WHERE)   # ← 向量路（MMR 已验证无增益，见 README v6，换回普通检索）
-    bm  = bm25_search(_get_bm25(), question, k=20)             # ← 关键词路
+    q = rewrite_query(question)
+    vec = vs.similarity_search(q, k=20, filter=WHERE)   # ← 向量路（MMR 已验证无增益，见 README v6，换回普通检索）
+    bm  = bm25_search(_get_bm25(), q, k=20)                    # ← 关键词路也用改写后的 q（v10/v11 的配置）
     candidates = rrf([vec, bm])[:20]                           # ← 两路按名次融合，取前 20 交给 rerank
-    results = rerank(question, candidates, top_n=4)  # 3 太紧、5 太松，取 4
+    print("候选:", [f"{d.metadata.get('source')}·{d.metadata.get('clause') or d.metadata.get('section')}" for d in candidates])
+    results = rerank(q, candidates, top_n=4)  # 3 太紧、5 太松，取 4
     print(f"[4] 粗召回 {len(candidates)} → rerank 后 {len(results)} 条")
     t1 = time.perf_counter()
 
