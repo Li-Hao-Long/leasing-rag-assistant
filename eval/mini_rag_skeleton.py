@@ -219,7 +219,7 @@ def rerank(question, docs, top_n=3):
     resp.raise_for_status()
     return [docs[r["index"]] for r in resp.json()["output"]["results"]]
 
-def answer(vs, question):
+def answer(vs, question,stream=False):
     t0 = time.perf_counter()
     q = rewrite_query(question)
     vec = vs.similarity_search(q, k=20, filter=WHERE)   # ← 向量路（MMR 已验证无增益，见 README v6，换回普通检索）
@@ -237,13 +237,25 @@ def answer(vs, question):
         parts.append(f"【{src}·{label}】{r.page_content}")
         tags.append(f"{src}·{label}")
 
-    resp = llm.invoke(prompt.invoke({
+    msgs = prompt.invoke({                       # ← 先把 messages 拼好
         "context": "\n\n".join(parts),
         "question": question,
-    }))
+    })
+    if stream:                                   # ← 交互走这条
+        chunks, t_first = [], None               # ← chunks 装碎片；t_first 记第一块到的时刻
+        for chunk in llm.stream(msgs):           # ← stream() 返回生成器：边生成边给一块
+            if t_first is None:                  # ← 第一块到达时打一次点
+                t_first = time.perf_counter()
+            print(chunk.content, end="", flush=True)   # ← 不换行 + 立刻刷出，才能看到逐字
+            chunks.append(chunk.content)         # ← 碎片存起来
+        text = "".join(chunks)                   # ← 拼回整段（校验要用整段）
+        print()                                  # ← 整段打完补个换行
+        print(f"首字 {t_first - t1:.2f}s | 总 {time.perf_counter() - t1:.2f}s")
+    else:                                        # ← 评测走这条，和以前一模一样
+        text = llm.invoke(msgs).content          # ← 等整段回来
     t2 = time.perf_counter()
     print(f"检索 {t1 - t0:.2f}s | 生成 {t2 - t1:.2f}s")
-    return resp.content, tags,results
+    return text, tags, results                   # ← 返回值没变，run_eval 不用改
     # TODO 4 结束 ----------------------------------------
 
 
@@ -262,7 +274,7 @@ def main():
         q = input("\n问：").strip()
         if not q:                                        # ← 空输入就退出
             break
-        text, tags,results = answer(vs, q)                       # ← TODO 4
+        text, tags,results = answer(vs, q,stream=True)                       # ← TODO 4
         print(repr(text[:200]))  # ← repr 能把空格显示出来
         print(f"答：{text}")
         print(f"命中：{tags}")
